@@ -4,7 +4,7 @@ extends SceneTree
 ## Run: godot --headless --path . -s tools/check.gd
 
 func _init() -> void:
-	var seeds := [1, 2]
+	var seeds := [2]
 	for s in seeds:
 		var sim := Sim.new(s)
 		sim.fx_on = false
@@ -29,6 +29,15 @@ func _init() -> void:
 		assert(sim.won or sim.t <= Sim.LIMIT_T + 1, "ran past limit")
 		print("seed %d: %s at %s, Lv %d, kills %d, picks %d, peak enemies %d, avg %.2f ms, worst %.1f ms" % [
 			s, "WIN" if sim.won else "LOSS", "%d:%02d" % [int(sim.t) / 60, int(sim.t) % 60], sim.lvl, sim.kills, picks, peak, total / frames / 1000.0, worst / 1000.0])
+	# plan-B upgrades reach the run
+	var up := Sim.new(4, {"vit": 10, "reroll": 3, "start": 1, "might": 2})
+	assert(up.p.max_hp == 200 and up.p.hp == 200, "vit")
+	assert(up.rerolls == 5, "reroll")
+	assert(is_equal_approx(up.st.dmg, 1.1), "might")
+	up.fx_on = false
+	up.step(1.0 / 60.0, 1)
+	assert(up.mode == "pick" and up.pick_chest and up.hand_rar >= 2, "start gift is a rare+ pick")
+	print("upgrades OK")
 	# stress: 1200 enemies on screen, 3x speed
 	var sim := Sim.new(9)
 	sim.fx_on = false

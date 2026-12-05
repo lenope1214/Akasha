@@ -92,3 +92,20 @@ static func desc(id: String, l: int) -> String:
 		"glacier": return "5초마다 화면의 적 전부를 1.2초 빙결"
 		"heal": return "체력 완전 회복"
 	return ""
+
+
+## Permanent upgrades bought between runs with shards (plan B).
+const UPG := [
+	{"id": "vit", "n": "생명력", "d": "최대 체력 +10", "max": 10, "base": 60},
+	{"id": "might", "n": "위력", "d": "모든 피해 +5%", "max": 10, "base": 80},
+	{"id": "wis", "n": "지혜", "d": "경험치 +6%", "max": 10, "base": 70},
+	{"id": "armor", "n": "방어", "d": "받는 피해 -4%", "max": 5, "base": 90},
+	{"id": "magnet", "n": "인력", "d": "흡수 범위 +15%", "max": 5, "base": 50},
+	{"id": "luck", "n": "행운", "d": "전설 증강 등장 +20%", "max": 5, "base": 120},
+	{"id": "reroll", "n": "재고", "d": "다시 뽑기 +1", "max": 3, "base": 150},
+	{"id": "start", "n": "선물", "d": "시작할 때 희귀 이상 증강 1장", "max": 1, "base": 300},
+]
+
+
+static func upg_cost(u: Dictionary, lvl: int) -> int:
+	return roundi(u.base * pow(1.6, lvl))

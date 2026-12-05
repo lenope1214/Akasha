@@ -185,15 +185,28 @@ var hand: Array = []
 var hand_rar := 1
 var pick_chest := false
 var grid := {}
+var up := {}  ## permanent upgrade levels from Meta (plan B)
+var pref := ""  ## auto-pick preferred tag, "" = balanced
+var bosses_killed := 0
 
 
-func _init(seed_: int = 0) -> void:
+func _init(seed_: int = 0, upgrades := {}, pref_tag := "") -> void:
 	if seed_ != 0:
 		rng.seed = seed_
 	else:
 		rng.randomize()
+	up = upgrades
+	pref = pref_tag
+	rerolls = 2 + up.get("reroll", 0)
+	chest_pend = up.get("start", 0)
 	xp_n = xp_next(1)
 	recalc()
+	p.hp = p.max_hp
+
+
+## Shards earned by this run. Kept on the time curve, not on run count.
+func reward() -> int:
+	return kills / 20 + int(t) / 5 + bosses_killed * 40 + (150 if won else 0)
 
 
 static func xp_next(l: int) -> int:
@@ -249,7 +262,7 @@ func recalc() -> void:
 	for k in Data.TAG:
 		var th: Array = Data.TAG[k]["t"]
 		tier[k] = 0 if th.is_empty() else (2 if syn[k] >= th[1] else (1 if syn[k] >= th[0] else 0))
-	st.dmg = 1 + 0.18 * lv("power")
+	st.dmg = (1 + 0.18 * lv("power")) * (1 + 0.05 * up.get("might", 0))
 	st.count = 1 + lv("multi")
 	st.pierce = lv("pierce")
 	st.fire_cd = 0.5 / (1 + 0.18 * lv("haste"))
@@ -279,13 +292,13 @@ func recalc() -> void:
 	st.blade_mul = 1 + 0.15 * lv("saw")
 	st.vamp = 0.4 * lv("vamp")
 	var old_max := p.max_hp
-	p.max_hp = 100.0 + 25 * lv("vital")
+	p.max_hp = 100.0 + 10 * up.get("vit", 0) + 25 * lv("vital")
 	if p.max_hp > old_max:
 		p.hp += p.max_hp - old_max
 	p.hp = minf(p.hp, p.max_hp)
 	st.spd = 195.0 * (1 + 0.1 * lv("swift"))
-	st.magnet = 110.0 * (1 + 0.4 * lv("swift"))
-	st.xp_mul = 1 + 0.15 * lv("greed")
+	st.magnet = 110.0 * (1 + 0.4 * lv("swift")) * (1 + 0.15 * up.get("magnet", 0))
+	st.xp_mul = (1 + 0.15 * lv("greed")) * (1 + 0.06 * up.get("wis", 0))
 
 
 # ---------- spatial grid ----------
@@ -472,6 +485,7 @@ func kill(e: Enemy) -> void:
 		_shake(8)
 		_flash("#ffb627", 0.25)
 	if e.type == "boss":
+		bosses_killed += 1
 		hitstop = 0.18
 		_shake(18)
 		_flash("#ffffff", 0.7)
@@ -526,7 +540,7 @@ func gain_xp(v: float) -> void:
 func hit_player(d: float) -> void:
 	if p.inv > 0 or mode != "play":
 		return
-	d *= 1 + t / 600.0
+	d *= (1 + t / 600.0) * (1 - 0.04 * up.get("armor", 0))
 	p.hp -= d
 	p.inv = 0.6
 	_shake(6)
@@ -692,6 +706,7 @@ func roll_cards(chest: bool) -> Array:
 			var x := 10.0
 			if a.get("leg", false):
 				x = 4.0 if chest else 0.5 + lvl * 0.05 + (2.5 if t >= 390 else 0.0) + (2.0 if L.has("akasha") else 0.0)
+				x *= 1 + 0.2 * up.get("luck", 0)
 			elif lv(a.id) > 0:
 				x *= 1.6
 			w.append(x)
@@ -721,7 +736,7 @@ func card_score(c: Dictionary) -> float:
 	if a.get("leg", false):
 		return 50
 	var th: Array = Data.TAG[a.tag]["t"]
-	var sc := lv(a.id) * 2 + rng.randf()
+	var sc := lv(a.id) * 2 + rng.randf() + (15.0 if a.tag == pref else 0.0)
 	if not th.is_empty():
 		var now: int = syn[a.tag]
 		sc += now * 1.5

@@ -11,6 +11,13 @@ const CAP_PART := 1500
 const CAP_GEM := 400
 
 var sim: Sim
+var sfx := Sfx.new()
+var muted := false
+# meta (plan B): shards earned per run, permanent upgrades, auto-pick preference
+var shards := 0
+var upg := {}
+var pref := ""
+const PREFS := ["", "proj", "fire", "bolt", "frost", "orbit"]
 var idle := false
 var auto_pick := false
 var speed := 1
@@ -28,8 +35,8 @@ var texts: Array = []  # [x, y, vy, life, max, text, Color, size]
 var fxs: Array = []    # fx event dicts + "t"
 var colors := {}
 
-var font := SystemFont.new()
-var font_bold := FontVariation.new()
+var font: Font = preload("res://assets/fonts/Pretendard-SemiBold.otf")
+var font_bold: Font = preload("res://assets/fonts/Pretendard-Black.otf")
 var cam := Camera2D.new()
 var under := Node2D.new()
 var mid := Node2D.new()
@@ -77,6 +84,11 @@ var pick_busy := false
 var auto_timer := -1.0
 var menu := Control.new()
 var best_label: Label
+var shards_label: Label
+var shop := GridContainer.new()
+var pref_btn: Button
+var mute_btn: Button
+var over_reward: Label
 var over := Control.new()
 var over_title: Label
 var over_sub: Label
@@ -88,13 +100,11 @@ var last_syn := ""
 
 
 func _ready() -> void:
-	font.font_names = PackedStringArray(["Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "sans-serif"])
-	font.font_weight = 700
-	font_bold.base_font = font
-	font_bold.variation_embolden = 0.9
 	add_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 	RenderingServer.set_default_clear_color(BG)
 	_load()
+	add_child(sfx)
+	AudioServer.set_bus_mute(0, muted)
 	_build_world()
 	_build_ui()
 	_show_menu()
@@ -223,6 +233,8 @@ func _drain() -> void:
 			"flash":
 				flash_c = _c(ev.c)
 				flash_a = maxf(flash_a, ev.a)
+			"sfx":
+				sfx.play(ev.n)
 			"pick":
 				_show_pick()
 			"over":
@@ -596,6 +608,8 @@ func _build_ui() -> void:
 	spd_btn.pressed.connect(_toggle_speed)
 	auto_btn = _button("", right)
 	auto_btn.pressed.connect(_toggle_auto)
+	mute_btn = _button("", right)
+	mute_btn.pressed.connect(_toggle_mute)
 	combo_label = _label("", 44, Color.WHITE, right, true)
 	combo_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	combo_label.pivot_offset = Vector2(150, 30)
@@ -672,6 +686,18 @@ func _build_ui() -> void:
 	how.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	best_label = _label("", 13, Color("#8f88b3"), mv, true)
 	best_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	shards_label = _label("", 18, Color("#7ef0ff"), mv, true)
+	shards_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	shop.columns = 4
+	shop.add_theme_constant_override("h_separation", 10)
+	shop.add_theme_constant_override("v_separation", 10)
+	shop.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	mv.add_child(shop)
+	var prow := HBoxContainer.new()
+	prow.alignment = BoxContainer.ALIGNMENT_CENTER
+	mv.add_child(prow)
+	pref_btn = _button("", prow)
+	pref_btn.pressed.connect(_cycle_pref)
 
 	# game over
 	var ov := _overlay(over, Color(0.06, 0.04, 0.14, 0.94))
@@ -681,6 +707,8 @@ func _build_ui() -> void:
 	over_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	over_stats = _label("", 22, Color("#efeaff"), ov, true)
 	over_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	over_reward = _label("", 22, Color("#7ef0ff"), ov, true)
+	over_reward.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	over_build = _label("", 14, Color("#cfc8ea"), ov)
 	over_build.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	over_build.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -704,9 +732,9 @@ func _show_menu() -> void:
 	over.visible = false
 	menu.visible = true
 	_clear_world()
-	if best.is_empty():
-		best_label.text = ""
-	else:
+	best_label.text = ""
+	_refresh_shop()
+	if not best.is_empty():
 		best_label.text = "최고 기록 %s%s · Lv %d · %d 처치" % ["승리 · " if best.won else "", _fmt(best.t), best.lvl, best.kills]
 
 
@@ -724,7 +752,7 @@ func _start(idle_mode: bool) -> void:
 	idle = idle_mode
 	auto_pick = idle_mode
 	_clear_world()
-	sim = Sim.new()
+	sim = Sim.new(0, upg.duplicate(), pref)
 	sim.view_half = _view_half()
 	cam_pos = Vector2.ZERO
 	shake = 0
@@ -753,6 +781,10 @@ func _game_over() -> void:
 		if l > 0:
 			parts_b.append("%s %s" % [a.n, "전설" if a.get("leg", false) else "Lv %d" % l])
 	over_build.text = "  ·  ".join(parts_b)
+	var got := sim.reward()
+	shards += got
+	over_reward.text = "+%d 조각  (보유 %d)" % [got, shards]
+	_save()
 	var score := {"t": int(sim.t), "lvl": sim.lvl, "kills": sim.kills, "won": won}
 	if best.is_empty() or (won and not best.won) or (won == best.won and score.t > best.t):
 		best = score
@@ -864,6 +896,7 @@ func _show_pick() -> void:
 	_refresh_buttons()
 	pick.visible = true
 	pick_ready = clock + 0.38
+	sfx.play("leg" if sim.hand.any(func(c): return c.rar == 4) else "lvl")
 	if auto_pick:
 		auto_timer = 0.65
 
@@ -953,6 +986,7 @@ func _choose(i: int, forced: bool) -> void:
 		return
 	pick_busy = true
 	auto_timer = -1
+	sfx.play("pick")
 	var cards := cards_box.get_children()
 	for j in cards.size():
 		var tw := create_tween()
@@ -985,7 +1019,48 @@ func _toggle_speed() -> void:
 	_save()
 
 
+func _refresh_shop() -> void:
+	shards_label.text = "아카샤 조각 %d" % shards
+	for c in shop.get_children():
+		c.queue_free()
+	for u in Data.UPG:
+		var l: int = upg.get(u.id, 0)
+		var maxed: bool = l >= u.max
+		var cost := Data.upg_cost(u, l)
+		var b := _button("%s  Lv %d/%d\n%s\n%s" % [u.n, l, u.max, u.d, "최대" if maxed else "%d 조각" % cost], shop)
+		b.custom_minimum_size = Vector2(200, 0)
+		b.disabled = maxed or shards < cost
+		b.pressed.connect(_buy.bind(u))
+	pref_btn.text = "자동 선택 성향: " + ("균형" if pref == "" else Data.TAG[pref].n) + " (클릭해서 바꾸기)"
+
+
+func _buy(u: Dictionary) -> void:
+	var l: int = upg.get(u.id, 0)
+	var cost := Data.upg_cost(u, l)
+	if l >= u.max or shards < cost:
+		return
+	shards -= cost
+	upg[u.id] = l + 1
+	sfx.play("pick")
+	_save()
+	_refresh_shop()
+
+
+func _cycle_pref() -> void:
+	pref = PREFS[(PREFS.find(pref) + 1) % PREFS.size()]
+	_save()
+	_refresh_shop()
+
+
+func _toggle_mute() -> void:
+	muted = not muted
+	AudioServer.set_bus_mute(0, muted)
+	_refresh_buttons()
+	_save()
+
+
 func _refresh_buttons() -> void:
+	mute_btn.text = "소리 " + ("꺼짐" if muted else "켜짐") + " (M)"
 	var at := "자동 선택 " + ("켜짐" if auto_pick else "꺼짐") + " (A)"
 	auto_btn.text = at
 	pick_auto_btn.text = at
@@ -1012,6 +1087,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 		_toggle_auto()
 	elif k == KEY_F:
 		_toggle_speed()
+	elif k == KEY_M:
+		_toggle_mute()
 
 
 static func _fmt(s: float) -> String:
@@ -1025,17 +1102,35 @@ func _load() -> void:
 	if cf.load(SAVE_PATH) == OK:
 		best = cf.get_value("run", "best", {})
 		speed = cf.get_value("settings", "speed", 1)
+		muted = cf.get_value("settings", "muted", false)
+		shards = cf.get_value("meta", "shards", 0)
+		upg = cf.get_value("meta", "upg", {})
+		pref = cf.get_value("meta", "pref", "")
 
 
 func _save() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("run", "best", best)
 	cf.set_value("settings", "speed", speed)
+	cf.set_value("settings", "muted", muted)
+	cf.set_value("meta", "shards", shards)
+	cf.set_value("meta", "upg", upg)
+	cf.set_value("meta", "pref", pref)
 	cf.save(SAVE_PATH)
 
 
 # ---------- screenshot hook for checks: AKASHA_SHOT=<out.png> ----------
 func _shot_mode(out: String) -> void:
+	if OS.get_environment("AKASHA_SHOT_T") == "menu":
+		shards = 1500
+		upg = {"vit": 3, "might": 1}
+		_show_menu()
+		for i in 10:
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png(out)
+		get_tree().quit()
+		return
 	_start(true)
 	sim.rng.seed = int(OS.get_environment("AKASHA_SHOT_SEED")) if OS.get_environment("AKASHA_SHOT_SEED") != "" else 7
 	var target := float(OS.get_environment("AKASHA_SHOT_T")) if OS.get_environment("AKASHA_SHOT_T") != "" else 90.0
