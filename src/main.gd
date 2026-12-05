@@ -1,7 +1,8 @@
 extends Node2D
-## Game view. Draws the Sim, runs HUD / card UI, and owns the play mode:
-## normal (you pick cards) or idle (auto-pick + auto-restart). Both drive the
-## same Sim; the view never changes game state except through step/choose/reroll.
+## Game view. Draws the Sim, runs HUD / card UI, and owns the play mode.
+## The main screen is the endless idle run (Sim with an Idle); normal mode is a
+## 10-minute challenge started from it. The view never changes game state except
+## through step/choose/reroll and the Idle's buy/prestige/engrave.
 
 const SAVE_PATH := "user://save.cfg"
 const BG := Color("#0d0b1a")
@@ -18,7 +19,10 @@ var shards := 0
 var upg := {}
 var pref := ""
 const PREFS := ["", "proj", "fire", "bolt", "frost", "orbit"]
-var idle := false
+var idle := Idle.new()
+var away_from := 0.0  ## unix time we left the idle run (normal mode / app closed)
+var save_t := 0.0
+var panel_t := 0.0
 var auto_pick := false
 var speed := 1
 var best := {}
@@ -95,8 +99,15 @@ var over_sub: Label
 var over_stats: Label
 var over_build: Label
 var over_next: Label
-var restart_timer := -1.0
+var engr_box := HBoxContainer.new()
 var last_syn := ""
+var idle_panel := VBoxContainer.new()
+var gold_label: Label
+var idle_info: Label
+var gup_btns: Array = []
+var auto_buy_btn: Button
+var prestige_btn: Button
+var auto_pre_btn: Button
 
 
 func _ready() -> void:
@@ -107,7 +118,9 @@ func _ready() -> void:
 	AudioServer.set_bus_mute(0, muted)
 	_build_world()
 	_build_ui()
-	_show_menu()
+	_start_idle()
+	if away_from > 0:
+		_grant_away("자리를 비운 동안")
 	if OS.get_environment("AKASHA_SHOT") != "":
 		_shot_mode(OS.get_environment("AKASHA_SHOT"))
 
@@ -193,6 +206,14 @@ func _process(delta: float) -> void:
 	if sim and (sim.mode == "play" or sim.mode == "dying"):
 		sim.view_half = _view_half()
 		sim.step(real, speed)
+	if sim and sim.idle:
+		var got := idle.take_shards()
+		if got > 0:
+			shards += got
+		save_t += real
+		if save_t >= 5:
+			save_t = 0
+			_save()
 	if sim:
 		_drain()
 		_present(real)
@@ -674,15 +695,15 @@ func _build_ui() -> void:
 	logo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	logo.add_theme_constant_override("outline_size", 14)
 	logo.add_theme_color_override("font_outline_color", Color("#3b1660"))
-	var tag := _label("레벨이 오를 때마다 증강 카드 중 하나를 고릅니다. 같은 계열을 모으면 시너지가 열리고,\n화면은 점점 폭발로 가득 찹니다. 8분에 나타나는 최종 보스를 쓰러뜨리면 승리.", 16, Color("#d8d0f5"), mv)
+	var tag := _label("일반 모드 도전: 레벨이 오를 때마다 증강 카드 중 하나를 고릅니다. 같은 계열을 모으면 시너지가 열리고,\n8분에 나타나는 최종 보스를 쓰러뜨리면 승리. 끝나면 고른 증강 하나를 방치 영웅에게 각인할 수 있습니다.", 16, Color("#d8d0f5"), mv)
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 14)
 	mv.add_child(row)
-	_button("일반 모드", row, true).pressed.connect(_start.bind(false))
-	_button("방치 모드", row, true).pressed.connect(_start.bind(true))
-	var how := _label("일반: 카드는 직접 고릅니다 (숫자 키·클릭)   ·   방치: 카드 자동 선택, 판이 끝나면 자동으로 다음 판", 13, Color("#8f88b3"), mv)
+	_button("일반 모드 도전", row, true).pressed.connect(_start_normal)
+	_button("닫기", row).pressed.connect(func(): menu.visible = false)
+	var how := _label("상점의 영구 강화는 일반 모드와 방치 모두에 적용됩니다", 13, Color("#8f88b3"), mv)
 	how.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	best_label = _label("", 13, Color("#8f88b3"), mv, true)
 	best_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -714,28 +735,67 @@ func _build_ui() -> void:
 	over_build.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	over_build.custom_minimum_size = Vector2(640, 0)
 	over_build.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	engr_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	engr_box.add_theme_constant_override("separation", 8)
+	ov.add_child(engr_box)
 	var orow := HBoxContainer.new()
 	orow.alignment = BoxContainer.ALIGNMENT_CENTER
 	orow.add_theme_constant_override("separation", 14)
 	ov.add_child(orow)
-	_button("다시 하기", orow, true).pressed.connect(func(): _start(idle))
-	_button("메뉴로", orow).pressed.connect(_show_menu)
+	_button("방치로 돌아가기", orow, true).pressed.connect(_back_to_idle)
+	_button("다시 도전", orow).pressed.connect(_start_normal)
+
+	# idle panel (main screen)
+	idle_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	idle_panel.offset_left = 16
+	idle_panel.offset_bottom = -16
+	idle_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	idle_panel.add_theme_constant_override("separation", 6)
+	hud.add_child(idle_panel)
+	gold_label = _label("", 22, Color("#ffd36b"), idle_panel, true)
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	idle_panel.add_child(grid)
+	for u in Data.GUP:
+		var b := _button("", grid)
+		b.custom_minimum_size = Vector2(150, 0)
+		b.pressed.connect(func():
+			if idle.buy(u):
+				sfx.play("pick")
+				_refresh_idle())
+		gup_btns.append(b)
+	var r1 := HBoxContainer.new()
+	r1.add_theme_constant_override("separation", 6)
+	idle_panel.add_child(r1)
+	auto_buy_btn = _button("", r1)
+	auto_buy_btn.pressed.connect(func():
+		idle.auto_buy = not idle.auto_buy
+		_refresh_idle())
+	prestige_btn = _button("", r1)
+	prestige_btn.pressed.connect(_prestige)
+	auto_pre_btn = _button("", r1)
+	auto_pre_btn.pressed.connect(func():
+		idle.auto_prestige = not idle.auto_prestige
+		_refresh_idle())
+	var r2 := HBoxContainer.new()
+	r2.add_theme_constant_override("separation", 6)
+	idle_panel.add_child(r2)
+	_button("일반 모드 도전", r2, true).pressed.connect(_start_normal)
+	_button("조각 상점", r2).pressed.connect(_show_menu)
+	idle_info = _label("", 12, Color("#a59fc8"), idle_panel)
 	over_next = _label("", 13, Color("#8f88b3"), ov)
 	over_next.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 
+## Shard shop + normal-mode entry, over the running idle screen.
 func _show_menu() -> void:
-	sim = null
-	restart_timer = -1
-	hud.visible = false
-	pick.visible = false
-	over.visible = false
-	menu.visible = true
-	_clear_world()
-	best_label.text = ""
 	_refresh_shop()
+	best_label.text = ""
 	if not best.is_empty():
-		best_label.text = "최고 기록 %s%s · Lv %d · %d 처치" % ["승리 · " if best.won else "", _fmt(best.t), best.lvl, best.kills]
+		best_label.text = "일반 모드 최고 기록 %s%s · Lv %d · %d 처치" % ["승리 · " if best.won else "", _fmt(best.t), best.lvl, best.kills]
+	menu.visible = true
 
 
 func _clear_world() -> void:
@@ -748,23 +808,104 @@ func _clear_world() -> void:
 		n.queue_redraw()
 
 
-func _start(idle_mode: bool) -> void:
-	idle = idle_mode
-	auto_pick = idle_mode
+func _reset_view() -> void:
 	_clear_world()
-	sim = Sim.new(0, upg.duplicate(), pref)
-	sim.view_half = _view_half()
 	cam_pos = Vector2.ZERO
 	shake = 0
 	flash_a = 0
 	last_syn = ""
-	restart_timer = -1
 	menu.visible = false
 	over.visible = false
 	pick.visible = false
 	hud.visible = true
+
+
+func _start_idle() -> void:
+	_reset_view()
+	sim = Sim.new(0, upg.duplicate(), pref, idle)
+	sim.view_half = _view_half()
+	idle_panel.visible = true
+	_refresh_buttons()
+	_refresh_idle()
+	_banner("스테이지 %d" % idle.stage, "손을 떼도 영웅은 계속 싸웁니다", Color("#7ef0ff"))
+
+
+func _start_normal() -> void:
+	if sim and sim.idle:
+		away_from = Time.get_unix_time_from_system()
+		_save()
+	_reset_view()
+	sim = Sim.new(0, upg.duplicate(), pref)
+	sim.view_half = _view_half()
+	idle_panel.visible = false
 	_refresh_buttons()
 	_banner("살아남으세요", "8:00 최종 보스", Color("#7ef0ff"))
+
+
+func _back_to_idle() -> void:
+	_start_idle()
+	_grant_away("도전하는 동안")
+
+
+## Offline reward for the time since away_from (app closed or normal mode).
+func _grant_away(what: String) -> void:
+	if away_from <= 0:
+		return
+	var secs := Time.get_unix_time_from_system() - away_from
+	away_from = 0
+	if secs < 30:
+		return
+	var r := idle.offline(secs)
+	_banner("+%s 골드  ·  +%d 조각" % [_num(r[0]), floori(r[1])], "%s %s (최대 8시간, 50%%)" % [what, _fmt(r[2]) if r[2] < 3600 else "%d시간 %d분" % [int(r[2]) / 3600, int(r[2]) % 3600 / 60]], Color("#ffd36b"))
+	_save()
+
+
+func _prestige() -> void:
+	var g := idle.prestige()
+	if g > 0:
+		sfx.play("leg")
+		_start_idle()
+		_banner("환생", "기억 +%d (총 %d, 피해·획득 ×%.2f)" % [g, idle.mem, idle.mem_mul()], Color("#c46bff"))
+		_save()
+
+
+func _refresh_idle() -> void:
+	if sim == null or sim.idle == null:
+		return
+	gold_label.text = "골드 %s" % _num(idle.gold)
+	for i in Data.GUP.size():
+		var u: Dictionary = Data.GUP[i]
+		var l := idle.gu_lv(u.id)
+		var maxed: bool = l >= u.get("max", 1 << 30)
+		var b: Button = gup_btns[i]
+		b.text = "%s Lv %d\n%s\n%s" % [u.n, l, u.d, "최대" if maxed else _num(Data.gup_cost(u, l)) + " 골드"]
+		b.disabled = not idle.can_buy(u)
+	auto_buy_btn.text = "자동 강화 " + ("켜짐" if idle.auto_buy else "꺼짐")
+	var g := idle.prestige_gain()
+	prestige_btn.text = "환생 (기억 +%d)" % g if g > 0 else "환생: 스테이지 11부터"
+	prestige_btn.disabled = g <= 0
+	auto_pre_btn.text = "자동 환생 " + ("켜짐" if idle.auto_prestige else "꺼짐")
+	var en := []
+	for id in idle.engr_order:
+		for a in Data.AUG:
+			if a.id == id:
+				en.append("%s Lv %d" % [a.n, idle.engr[id]])
+	idle_info.text = "기억 %d (×%.2f)  ·  환생 %d회  ·  각인 %d/%d: %s" % [idle.mem, idle.mem_mul(), idle.prestiges, idle.engr.size(), _slots(), ", ".join(en) if en else "일반 모드를 끝내면 증강을 각인할 수 있습니다"]
+
+
+func _slots() -> int:
+	return 1 + upg.get("slot", 0)
+
+
+static func _num(v: float) -> String:
+	if v < 10000:
+		return str(floori(v))
+	var u := ["", "K", "M", "B", "T", "Qa", "Qi"]
+	var i := 0
+	while v >= 1000 and i < u.size() - 1:
+		v /= 1000
+		i += 1
+	return "%.1f%s" % [v, u[i]]
 
 
 func _game_over() -> void:
@@ -789,19 +930,26 @@ func _game_over() -> void:
 	if best.is_empty() or (won and not best.won) or (won == best.won and score.t > best.t):
 		best = score
 		_save()
+	for c in engr_box.get_children():
+		c.queue_free()
+	_label("각인할 증강 (방치 영웅이 계속 사용, 칸 %d):" % _slots(), 14, Color("#c46bff"), engr_box, true)
+	for a in Data.AUG:
+		var l := sim.lv(a.id)
+		if l > 0:
+			var b := _button("%s %s" % [a.n, "전설" if a.get("leg", false) else "Lv %d" % l], engr_box)
+			b.disabled = idle.engr.get(a.id, 0) >= l
+			b.pressed.connect(func():
+				idle.engrave(a.id, l, _slots())
+				sfx.play("leg")
+				_save()
+				for c in engr_box.get_children():
+					if c is Button:
+						c.disabled = true
+				b.text = "각인됨: " + a.n)
 	over.visible = true
-	if idle:
-		restart_timer = 3.0
 
 
 func _ui_timers(real: float) -> void:
-	if restart_timer > 0:
-		restart_timer -= real
-		over_next.text = "방치 모드: %d초 후 다음 판" % ceili(restart_timer)
-		if restart_timer <= 0:
-			_start(true)
-	elif over.visible:
-		over_next.text = ""
 	if auto_timer > 0:
 		auto_timer -= real
 		if auto_timer <= 0 and sim and sim.mode == "pick" and auto_pick:
@@ -815,6 +963,23 @@ func _ui_timers(real: float) -> void:
 
 func _hud() -> void:
 	if not hud.visible:
+		return
+	if sim.idle:
+		xp_fill.size.x = get_viewport_rect().size.x * minf(1, sim.stage_t / Idle.STAGE_LEN)
+		lv_label.text = "스테이지 %d" % sim.stage
+		hp_label.text = "체력 %d / %d" % [ceili(sim.p.hp), sim.p.max_hp]
+		clock_label.text = "보스전" if sim.guard else _fmt(Idle.STAGE_LEN - sim.stage_t)
+		next_label.text = "최고 %d  ·  역대 %d" % [idle.best, idle.top]
+		kills_label.text = "%d 처치" % sim.kills
+		combo_label.text = ""
+		boss_box.visible = sim.boss != null and not sim.boss.dead
+		if boss_box.visible:
+			boss_name.text = sim.boss.boss_name
+			boss_bar.value = maxf(0, sim.boss.hp / sim.boss.max_hp)
+		panel_t -= get_process_delta_time()
+		if panel_t <= 0:
+			panel_t = 0.25
+			_refresh_idle()
 		return
 	xp_fill.size.x = get_viewport_rect().size.x * sim.xp / sim.xp_n
 	lv_label.text = "Lv %d" % sim.lvl
@@ -1063,6 +1228,7 @@ func _refresh_buttons() -> void:
 	mute_btn.text = "소리 " + ("꺼짐" if muted else "켜짐") + " (M)"
 	var at := "자동 선택 " + ("켜짐" if auto_pick else "꺼짐") + " (A)"
 	auto_btn.text = at
+	auto_btn.visible = sim == null or sim.idle == null
 	pick_auto_btn.text = at
 	spd_btn.text = "%d배속 (F)" % speed
 	if sim:
@@ -1074,9 +1240,15 @@ func _unhandled_input(ev: InputEvent) -> void:
 	if not (ev is InputEventKey and ev.pressed and not ev.echo):
 		return
 	var k: int = ev.keycode
-	if menu.visible or over.visible:
+	if over.visible:
 		if k == KEY_ENTER:
-			_start(idle)
+			_back_to_idle()
+		return
+	if menu.visible:
+		if k == KEY_ENTER:
+			_start_normal()
+		elif k == KEY_ESCAPE:
+			menu.visible = false
 		return
 	if sim and sim.mode == "pick":
 		if k >= KEY_1 and k <= KEY_6:
@@ -1106,9 +1278,13 @@ func _load() -> void:
 		shards = cf.get_value("meta", "shards", 0)
 		upg = cf.get_value("meta", "upg", {})
 		pref = cf.get_value("meta", "pref", "")
+		idle.from_dict(cf.get_value("idle", "state", {}))
+		away_from = cf.get_value("idle", "last_seen", 0.0)
 
 
 func _save() -> void:
+	if OS.get_environment("AKASHA_SHOT") != "":
+		return  # screenshot runs use fake meta; never write them over the real save
 	var cf := ConfigFile.new()
 	cf.set_value("run", "best", best)
 	cf.set_value("settings", "speed", speed)
@@ -1116,22 +1292,36 @@ func _save() -> void:
 	cf.set_value("meta", "shards", shards)
 	cf.set_value("meta", "upg", upg)
 	cf.set_value("meta", "pref", pref)
+	cf.set_value("idle", "state", idle.to_dict())
+	# while in normal mode, keep the time we left the idle run
+	cf.set_value("idle", "last_seen", away_from if away_from > 0 else Time.get_unix_time_from_system())
 	cf.save(SAVE_PATH)
 
 
 # ---------- screenshot hook for checks: AKASHA_SHOT=<out.png> ----------
 func _shot_mode(out: String) -> void:
-	if OS.get_environment("AKASHA_SHOT_T") == "menu":
+	var mode_t := OS.get_environment("AKASHA_SHOT_T")
+	if mode_t == "menu" or mode_t.begins_with("idle"):
 		shards = 1500
 		upg = {"vit": 3, "might": 1}
-		_show_menu()
-		for i in 10:
+		if mode_t == "menu":
+			_show_menu()
+		else:  # AKASHA_SHOT_T=idle<seconds>: fast-forward the idle run
+			idle = Idle.new()
+			_start_idle()
+			var secs := float(mode_t.substr(4)) if mode_t.length() > 4 else 120.0
+			sim.fx_on = false
+			while sim.t < secs:
+				sim.step(1.0 / 30.0, 1)
+			sim.fx_on = true
+		for i in 40:
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(out)
 		get_tree().quit()
 		return
-	_start(true)
+	_start_normal()
+	auto_pick = true
 	sim.rng.seed = int(OS.get_environment("AKASHA_SHOT_SEED")) if OS.get_environment("AKASHA_SHOT_SEED") != "" else 7
 	var target := float(OS.get_environment("AKASHA_SHOT_T")) if OS.get_environment("AKASHA_SHOT_T") != "" else 90.0
 	while sim.t < target and sim.mode != "over":
@@ -1155,3 +1345,9 @@ func _shot_mode(out: String) -> void:
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(out)
 	get_tree().quit()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if idle and sim:
+			_save()

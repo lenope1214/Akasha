@@ -38,6 +38,32 @@ func _init() -> void:
 	up.step(1.0 / 60.0, 1)
 	assert(up.mode == "pick" and up.pick_chest and up.hand_rar >= 2, "start gift is a rare+ pick")
 	print("upgrades OK")
+	# idle: endless stages, gold, death falls back, prestige, offline, engrave
+	var idl := Idle.new()
+	var isim := Sim.new(5, {}, "", idl)
+	isim.fx_on = false
+	var it := 0.0
+	while idl.stage < 3 and it < 600:
+		isim.step(1.0 / 30.0, 1)
+		it += 1.0 / 30.0
+	assert(idl.stage >= 3 and idl.gold + idl.gu.size() > 0, "idle clears stages and earns gold")
+	isim.p.hp = 0.1
+	isim.p.inv = 0
+	isim.hit_player(9999)
+	for i in 120:
+		isim.step(1.0 / 30.0, 1)
+	assert(isim.mode == "play" and idl.stage == 1, "death falls back two stages and keeps going")
+	idl.best = 26
+	idl.gold = 5
+	assert(idl.prestige() > 0 and idl.mem > 0 and idl.gold == 0 and idl.gu.is_empty() and idl.stage == 1, "prestige")
+	idl.rate_gold = 2
+	var off := idl.offline(1e9)
+	assert(is_equal_approx(off[0], 2 * Idle.OFFLINE_CAP * 0.5), "offline 50%, 8 h cap")
+	idl.engrave("multi", 4, 1)
+	idl.engrave("chain", 2, 1)
+	assert(idl.engr.keys() == ["chain"], "engrave keeps the newest within slots")
+	assert(Sim.new(1, {}, "", idl).lv("chain") == 2, "idle hero carries engraves")
+	print("idle OK (stage 3 in %.0f s)" % it)
 	# stress: 1200 enemies on screen, 3x speed
 	var sim := Sim.new(9)
 	sim.fx_on = false

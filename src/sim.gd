@@ -195,9 +195,16 @@ var _gen := 0  # generation of the damage being dealt right now
 var up := {}  ## permanent upgrade levels from Meta (plan B)
 var pref := ""  ## auto-pick preferred tag, "" = balanced
 var bosses_killed := 0
+## Endless idle rules when set: stages instead of the 10-minute timeline, gold
+## instead of XP and cards, death falls back two stages instead of ending.
+var idle: Idle = null
+var stage := 1
+var stage_t := 0.0
+var guard: Enemy = null  ## the enemy whose death clears the stage
+var _ver := -1
 
 
-func _init(seed_: int = 0, upgrades := {}, pref_tag := "") -> void:
+func _init(seed_: int = 0, upgrades := {}, pref_tag := "", idle_: Idle = null) -> void:
 	if seed_ != 0:
 		rng.seed = seed_
 	else:
@@ -206,6 +213,11 @@ func _init(seed_: int = 0, upgrades := {}, pref_tag := "") -> void:
 	pref = pref_tag
 	rerolls = 2 + up.get("reroll", 0)
 	chest_pend = up.get("start", 0)
+	idle = idle_
+	if idle:
+		chest_pend = 0
+		stage = idle.stage
+		L = idle.engr.duplicate()
 	xp_n = xp_next(1)
 	recalc()
 	p.hp = p.max_hp
@@ -306,6 +318,15 @@ func recalc() -> void:
 	st.spd = 195.0 * (1 + 0.1 * lv("swift"))
 	st.magnet = 110.0 * (1 + 0.4 * lv("swift")) * (1 + 0.15 * up.get("magnet", 0))
 	st.xp_mul = (1 + 0.15 * lv("greed")) * (1 + 0.06 * up.get("wis", 0))
+	if idle:
+		_ver = idle.ver
+		st.dmg *= (1 + 0.1 * idle.gu_lv("atk")) * idle.mem_mul()
+		st.fire_cd /= 1 + 0.04 * idle.gu_lv("rate")
+		st.count += idle.gu_lv("multi")
+		st.pierce += idle.gu_lv("pierce")
+		st.crit += 0.01 * idle.gu_lv("crit")
+		p.max_hp += 15 * idle.gu_lv("hp")
+		p.hp = minf(p.hp, p.max_hp)
 
 
 # ---------- spatial grid ----------
@@ -465,7 +486,10 @@ func kill(e: Enemy) -> void:
 			_banner(m[1], "%d 콤보" % m[0], m[2])
 			_sfx("combo")
 			_flash(m[2], 0.12)
-	drop_gem(e.x, e.y, e.xp)
+	if idle:
+		idle.earn(3 * e.xp * pow(1.12, stage - 1) * idle.mem_mul(), 0.0)
+	else:
+		drop_gem(e.x, e.y, e.xp)
 	_burst(e.x, e.y, e.col, 40 if e.big else 7, 360.0 if e.big else 170.0)
 	_sfx("kill")
 	if st.vamp > 0:
@@ -492,7 +516,9 @@ func kill(e: Enemy) -> void:
 			b.life = 0.45
 			b.kind = 1
 			bul.append(b)
-	if e.type == "elite":
+	if e == guard:
+		_clear_stage(e)
+	elif e.type == "elite" and not idle:
 		_item("chest", e.x, e.y)
 		_shake(8)
 		_flash("#ffb627", 0.25)
@@ -507,7 +533,9 @@ func kill(e: Enemy) -> void:
 			var a := rng.randf() * TAU
 			var d := rng.randf_range(20, 140)
 			explode(e.x + cos(a) * d, e.y + sin(a) * d, 90, 200 * st.dmg, true, MAX_GEN)
-		if e.is_final:
+		if idle:
+			pass
+		elif e.is_final:
 			won = true
 			_banner("최종 보스 격파!", "승리", "#ffd36b")
 			mode = "dying"
@@ -515,7 +543,7 @@ func kill(e: Enemy) -> void:
 		else:
 			_item("chest", e.x, e.y)
 			_banner("보스 격파!", "보물 상자를 챙기세요", "#ffd36b")
-	if rng.randf() < 1 / 450.0:
+	if rng.randf() < 1 / 450.0 and not idle:
 		_item("mag", e.x, e.y)
 	if rng.randf() < 1 / 320.0:
 		_item("heal", e.x, e.y)
@@ -552,7 +580,7 @@ func gain_xp(v: float) -> void:
 func hit_player(d: float) -> void:
 	if p.inv > 0 or mode != "play":
 		return
-	d *= (1 + t / 600.0) * (1 - 0.04 * up.get("armor", 0))
+	d *= (pow(1.13, stage - 1) if idle else 1 + t / 600.0) * (1 - 0.04 * up.get("armor", 0))
 	p.hp -= d
 	p.inv = 0.6
 	_shake(6)
@@ -586,6 +614,9 @@ func spawn(type: String, x := NAN, y := NAN) -> Enemy:
 	var d: Dictionary = Data.ET[type]
 	var tm := t / 60.0
 	var hp_m := 1 + tm * 0.75 + tm * tm * 0.16
+	if idle:
+		tm = 0
+		hp_m = pow(1.15, stage - 1)
 	if is_nan(x):
 		var a := rng.randf() * TAU
 		var R := view_half.length() + 40
@@ -599,7 +630,7 @@ func spawn(type: String, x := NAN, y := NAN) -> Enemy:
 	e.y = y
 	e.r = d.r
 	e.big = d.get("big", false)
-	e.hp = d.hp * (1.0 if e.big else hp_m)
+	e.hp = d.hp * (hp_m if idle or not e.big else 1.0)
 	if type == "elite":
 		e.hp = d.hp * hp_m * 0.6
 	e.spd = d.spd * (1 + tm * 0.035) * rng.randf_range(0.9, 1.1)
@@ -613,6 +644,9 @@ func spawn(type: String, x := NAN, y := NAN) -> Enemy:
 
 
 func spawner(dt: float) -> void:
+	if idle:
+		_stage_spawner(dt)
+		return
 	var rate := minf(320, (2.6 + t * 0.072) * (1 + maxi(0, lvl - 10) * 0.13))
 	if t > FINAL_T + 90:
 		rate *= 2.2
@@ -843,8 +877,11 @@ func step(real: float, speed: int) -> void:
 	if mode == "dying":
 		dead_t -= real
 		if dead_t <= 0:
-			mode = "over"
-			_ev({"k": "over"})
+			if idle:
+				_restage(maxi(1, stage - 2), "후퇴", "스테이지 %d부터 다시")
+			else:
+				mode = "over"
+				_ev({"k": "over"})
 
 
 func nearest(x: float, y: float, max_d: float) -> Enemy:
@@ -1021,7 +1058,11 @@ func update(dt: float, real: float) -> void:
 	ph_cd -= dt
 	if mode == "play":
 		spawner(dt)
-		if t >= LIMIT_T and not won:
+		if idle:
+			idle.tick(dt)
+			if idle.ver != _ver:
+				recalc()
+		elif t >= LIMIT_T and not won:
 			p.hp = 0
 			mode = "dying"
 			dead_t = 1.4
@@ -1036,6 +1077,8 @@ func update(dt: float, real: float) -> void:
 			fire_t = st.fire_cd
 			var base := atan2(tg.y - p.y, tg.x - p.x)
 			var spr := 0.11 if st.count > 4 else 0.15
+			if idle:  # few far targets: narrow the fan so an even count can't straddle one
+				spr = minf(spr, 10.0 / maxf(1, Vector2(tg.x - p.x, tg.y - p.y).length()))
 			for i in st.count:
 				var b := _bullet(p.x, p.y, base + (i - (st.count - 1) / 2.0) * spr, st.bspd, st.bsize, 16 * st.dmg)
 				b.pierce = st.pierce
@@ -1318,3 +1361,66 @@ func update(dt: float, real: float) -> void:
 				if lv_t <= 0:
 					lv_t = 0
 					open_pick(false)
+
+
+# ---------- endless idle stages ----------
+func _stage_spawner(dt: float) -> void:
+	stage_t += dt
+	var rate := minf(320, 4 + stage * 1.2)
+	if guard != null:
+		rate = 0  # boss phase: no new mobs, so bullets can reach the guard
+	sp_acc += rate * dt
+	var cap := mini(1200, 150 + stage * 30)
+	while sp_acc >= 1:
+		sp_acc -= 1
+		if en.size() >= cap:
+			break
+		var r := rng.randf()
+		spawn("runner" if stage >= 2 and r < 0.22 else ("tank" if stage >= 3 and r < 0.34 else "grunt"))
+	if stage_t >= Idle.STAGE_LEN and guard == null:
+		var big := stage % 5 == 0
+		var e := spawn("boss" if big else "elite")
+		if big:
+			e.hp = 1500 * pow(1.15, stage - 1) * (1.5 if stage % 10 == 0 else 1.0)
+			e.max_hp = e.hp
+			e.is_final = stage % 10 == 0
+			if e.is_final:
+				e.r = 70
+		e.boss_name = "스테이지 %d %s" % [stage, "대보스" if e.is_final else ("보스" if big else "수호자")]
+		guard = e
+		boss = e
+		_banner(e.boss_name, "쓰러뜨리면 다음 스테이지", "#ff3b5c" if big else "#ff9f1c")
+		if big:
+			_sfx("boss")
+
+
+func _clear_stage(e: Enemy) -> void:
+	guard = null
+	boss = null
+	if e.type == "boss":
+		idle.earn(0, 5 + stage / 5)
+	idle.clear_stage()
+	stage = idle.stage
+	stage_t = 0
+	_banner("스테이지 %d" % stage, "최고 %d" % idle.best, "#7ef0ff")
+
+
+## Death in idle: wipe the field, full heal, carry on from `s`.
+func _restage(s: int, title: String, sub: String) -> void:
+	idle.stage = s
+	stage = s
+	stage_t = 0
+	for e: Enemy in en:
+		e.dead = true
+	en.clear()
+	es.clear()
+	bul.clear()
+	exq.clear()
+	holes.clear()
+	novas.clear()
+	guard = null
+	boss = null
+	p.hp = p.max_hp
+	p.inv = 2
+	mode = "play"
+	_banner(title, sub % s, "#ff9f1c")

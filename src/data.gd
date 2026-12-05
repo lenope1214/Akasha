@@ -104,8 +104,25 @@ const UPG := [
 	{"id": "luck", "n": "행운", "d": "전설 증강 등장 +20%", "max": 5, "base": 120},
 	{"id": "reroll", "n": "재고", "d": "다시 뽑기 +1", "max": 3, "base": 150},
 	{"id": "start", "n": "선물", "d": "시작할 때 희귀 이상 증강 1장", "max": 1, "base": 300},
+	{"id": "slot", "n": "각인", "d": "각인 칸 +1", "max": 3, "base": 250},
 ]
 
 
 static func upg_cost(u: Dictionary, lvl: int) -> int:
 	return roundi(u.base * pow(1.6, lvl))
+
+
+## Idle (main screen) upgrades bought with gold. No cap unless "max" is set.
+## Reset on prestige. Cost = base * grow^level.
+const GUP := [
+	{"id": "atk", "n": "공격력", "d": "피해 +10%", "base": 10, "grow": 1.15},
+	{"id": "rate", "n": "공격 속도", "d": "공격 속도 +4%", "base": 15, "grow": 1.17},
+	{"id": "hp", "n": "체력", "d": "최대 체력 +15", "base": 10, "grow": 1.15},
+	{"id": "crit", "n": "치명", "d": "치명타 +1%", "base": 40, "grow": 1.2, "max": 60},
+	{"id": "multi", "n": "다중 발사", "d": "마력탄 +1발", "base": 300, "grow": 4.0, "max": 8},
+	{"id": "pierce", "n": "관통", "d": "관통 +1", "base": 500, "grow": 4.0, "max": 6},
+]
+
+
+static func gup_cost(u: Dictionary, lvl: int) -> float:
+	return roundf(u.base * pow(u.grow, lvl))
