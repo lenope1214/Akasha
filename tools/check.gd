@@ -46,8 +46,9 @@ func _init() -> void:
 	sim.next_swarm = 1e9
 	sim.next_elite = 1e9
 	sim.boss_idx = 3
-	for id in ["multi", "blast", "chain", "aura", "orbit"]:
+	for id in ["multi", "blast", "chain", "aura", "orbit", "pyre", "shard"]:
 		sim.L[id] = 4
+	sim.L["overload"] = 1
 	sim.recalc()
 	sim.p.max_hp = 1e9
 	sim.p.hp = 1e9
@@ -63,6 +64,20 @@ func _init() -> void:
 			sim.choose(sim.best_card())
 		sim.step(1.0 / 60.0, 3)
 		peak = maxi(peak, sim.en.size())
+		for q in sim.exq:
+			assert(q.gen <= Sim.MAX_GEN, "chain reaction went deeper than MAX_GEN")
+	# a chain reaction dies out: stop new hits and the explosion queue drains
+	sim.st.count = 0
+	sim.st.aura = 0
+	sim.st.orbit = 0
+	sim.st.storm = 0
+	sim.bul.clear()
+	var drain := 0
+	while not sim.exq.is_empty() and drain < 600:
+		sim.update(1.0 / 60.0, 1.0 / 60.0)
+		drain += 1
+	assert(sim.exq.is_empty(), "explosions kept chaining")
+	print("chain drained in %.2f s" % (drain / 60.0))
 	print("stress: %d enemies at start, peak %d, %.2f ms per frame at 3x" % [1200, peak, (Time.get_ticks_usec() - t0) / 1000.0 / frames])
 	print("CHECK OK")
 	quit()

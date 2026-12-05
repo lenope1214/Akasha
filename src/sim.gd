@@ -65,6 +65,7 @@ class Bullet:
 	var life := 0.0
 	var kind := 0  # 0 main, 1 shard, 2 split
 	var split := false
+	var gen := 0
 	var dead := false
 
 
@@ -185,6 +186,12 @@ var hand: Array = []
 var hand_rar := 1
 var pick_chest := false
 var grid := {}
+## Chain-reaction depth. A kill caused by a chain reaction (corpse explosion,
+## shard) may start at most MAX_GEN-1 more links, each weaker by GEN_DECAY,
+## so one hit can't keep the screen exploding forever.
+const MAX_GEN := 2
+const GEN_DECAY := 0.6
+var _gen := 0  # generation of the damage being dealt right now
 var up := {}  ## permanent upgrade levels from Meta (plan B)
 var pref := ""  ## auto-pick preferred tag, "" = balanced
 var bosses_killed := 0
@@ -389,10 +396,10 @@ func knock(e: Enemy, dx: float, dy: float, f: float) -> void:
 	e.ky += dy / d * f
 
 
-func explode(x: float, y: float, r: float, dmg: float, delayed: bool) -> void:
+func explode(x: float, y: float, r: float, dmg: float, delayed: bool, gen := 0) -> void:
 	if exq.size() > 260:
 		return
-	exq.append({"x": x, "y": y, "r": r, "dmg": dmg, "t": rng.randf_range(0.06, 0.12) if delayed else 0.0})
+	exq.append({"x": x, "y": y, "r": r, "dmg": dmg, "gen": gen, "t": rng.randf_range(0.06, 0.12) if delayed else 0.0})
 
 
 func do_explode(q: Dictionary) -> void:
@@ -401,6 +408,7 @@ func do_explode(q: Dictionary) -> void:
 	_burst(q.x, q.y, "#ffe0a0", 4, q.r * 2)
 	_shake(1.6)
 	_sfx("boom")
+	_gen = q.gen
 	for e: Enemy in near(q.x, q.y, q.r):
 		hurt(e, q.dmg, false, "#ffb36b")
 		if not e.dead:
@@ -409,6 +417,7 @@ func do_explode(q: Dictionary) -> void:
 				burn(e, 4 * st.dmg * st.burn_mul * (1 + st.ignite))
 	if L.has("overload"):
 		chain(null, 3, q.dmg * 0.7 * st.bolt_mul, q.x, q.y)
+	_gen = 0
 
 
 func chain(from: Enemy, n: int, dmg: float, x0 := 0.0, y0 := 0.0) -> void:
@@ -461,9 +470,11 @@ func kill(e: Enemy) -> void:
 	_sfx("kill")
 	if st.vamp > 0:
 		heal(st.vamp)
-	if st.pyre > 0 and rng.randf() < 0.2 + 0.1 * st.pyre:
-		explode(e.x, e.y, st.blast_r * 1.15, (14 + 7 * st.pyre) * st.dmg, true)
-	if st.shard > 0 and bul.size() < 900:
+	var g := _gen + 1
+	var decay := pow(GEN_DECAY, _gen)
+	if g <= MAX_GEN and st.pyre > 0 and rng.randf() < 0.2 + 0.1 * st.pyre:
+		explode(e.x, e.y, st.blast_r * 1.15, (14 + 7 * st.pyre) * st.dmg * decay, true, g)
+	if g <= MAX_GEN and st.shard > 0 and bul.size() < 900:
 		var n := st.shard + 2
 		var a0 := rng.randf() * TAU
 		for i in n:
@@ -474,7 +485,8 @@ func kill(e: Enemy) -> void:
 			b.vx = cos(a) * 430
 			b.vy = sin(a) * 430
 			b.r = 4
-			b.dmg = (8 + 4 * st.shard) * st.dmg
+			b.dmg = (8 + 4 * st.shard) * st.dmg * decay
+			b.gen = g
 			b.pierce = 1
 			b.hits = [e.id]
 			b.life = 0.45
@@ -494,7 +506,7 @@ func kill(e: Enemy) -> void:
 		for i in 10:
 			var a := rng.randf() * TAU
 			var d := rng.randf_range(20, 140)
-			explode(e.x + cos(a) * d, e.y + sin(a) * d, 90, 200 * st.dmg, true)
+			explode(e.x + cos(a) * d, e.y + sin(a) * d, 90, 200 * st.dmg, true, MAX_GEN)
 		if e.is_final:
 			won = true
 			_banner("최종 보스 격파!", "승리", "#ffd36b")
@@ -921,7 +933,9 @@ func _bullet(x: float, y: float, a: float, sp: float, r: float, dmg: float) -> B
 
 
 func on_hit(b: Bullet, e: Enemy) -> void:
+	_gen = b.gen
 	hurt(e, b.dmg, true)
+	_gen = 0
 	if not e.dead:
 		knock(e, b.vx, b.vy, 90)
 	_burst(b.x, b.y, "#bfefff" if b.kind == 1 else "#e9e4ff", 2, 140)
