@@ -10,4 +10,9 @@ if not defined GODOT (
   pause
   exit /b 1
 )
+rem A fresh clone has no .godot\ (imported fonts, script class cache): import once first.
+if not exist ".godot\global_script_class_cache.cfg" (
+  echo First run: importing resources...
+  start "" /wait "%GODOT%" --headless --path . --import
+)
 start "" "%GODOT%" --path .

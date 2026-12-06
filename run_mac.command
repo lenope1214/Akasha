@@ -9,4 +9,9 @@ if [ -z "$GODOT" ]; then
   read -n 1 -s -r -p "아무 키나 누르면 닫힙니다"
   exit 1
 fi
+# A fresh clone has no .godot/ (imported fonts, script class cache): import once first.
+if [ ! -f .godot/global_script_class_cache.cfg ]; then
+  echo "처음 실행: 리소스 가져오는 중..."
+  "$GODOT" --headless --path . --import
+fi
 exec "$GODOT" --path .
