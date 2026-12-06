@@ -9,7 +9,7 @@
 - `src/sfx.gd` 프로토타입의 합성 효과음을 시작 시 WAV로 생성
 - `assets/fonts` Pretendard (OFL), 웹에서도 한글이 나오게 내장
 
-실행: `godot --path .`  (F 배속, A 자동 선택, 1~6 카드, R 다시 뽑기)
+실행: `godot --path .` 또는 `run_mac.command` / `run_windows.bat` 더블클릭 (Godot 4.7 필요)  (F 배속, A 자동 선택, 1~6 카드, R 다시 뽑기)
 
 점검: `godot --headless --path . -s tools/check.gd` → 자동 선택으로 판을 끝까지 돌리고, 적 1200마리 3배속 부하를 잰다. `CHECK OK`가 나와야 한다.
 
